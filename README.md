@@ -7,7 +7,7 @@
  \__/\__/_/   \__/\___/\___/_/  
 ```
 
-**Author:** Ashmith Maddala | Georgia Tech  
+**Author:** Ashmith Maddala
 **Category:** Cybersecurity Tools
 
 A comprehensive command-line toolkit for solving CTF challenges across cryptography, steganography, forensics, web security, and reverse engineering categories.
