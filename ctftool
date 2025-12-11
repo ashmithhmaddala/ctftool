@@ -1,0 +1,1337 @@
+#!/usr/bin/env python3
+r"""
+   __  ___  __            __
+  ____/ /_/ _/ / /____  ___  / /
+ / __/ __/ _/ / __/ _ \/ _ \/ / 
+ \__/\__/_/   \__/\___/\___/_/  
+                               
+CTF Helper Tool - Professional CTF Challenge Toolkit
+Author: Ashmith Maddala
+GitHub: https://github.com/ashmithhmaddala/ctftool
+
+A comprehensive command-line utility for solving CTF challenges across
+multiple categories: cryptography, steganography, forensics, web security,
+and reverse engineering.
+"""
+
+import argparse
+import sys
+import base64
+import codecs
+import string
+import hashlib
+import urllib.parse
+import json
+import struct
+import itertools
+from collections import Counter
+from pathlib import Path
+
+
+# ============================================================================
+# ENCODING & DECODING FUNCTIONS
+# ============================================================================
+
+def encode_base64(text):
+    """Convert plain text to base64 encoding"""
+    return base64.b64encode(text.encode()).decode()
+
+
+def decode_base64(text):
+    """
+    Decode base64 text back to readable format.
+    If the result contains non-printable characters, returns hex instead.
+    """
+    try:
+        return base64.b64decode(text).decode()
+    except Exception:
+        # Some base64 data might be binary, so return as hex
+        return base64.b64decode(text).hex()
+
+
+def encode_hex(text):
+    """Convert text to hexadecimal representation"""
+    return text.encode().hex()
+
+
+def decode_hex(text):
+    """
+    Convert hex string back to text.
+    If result is binary data, returns hex representation.
+    """
+    try:
+        return bytes.fromhex(text).decode()
+    except UnicodeDecodeError:
+        # Binary data that can't be decoded as text
+        return bytes.fromhex(text).hex()
+
+
+def encode_rot13(text):
+    """Apply ROT13 cipher (shifts each letter by 13 positions)"""
+    return codecs.encode(text, 'rot_13')
+
+
+def decode_rot13(text):
+    """Decode ROT13 text (ROT13 is its own inverse, so encoding = decoding)"""
+    return codecs.decode(text, 'rot_13')
+
+
+def encode_base32(text):
+    """Convert plain text to base32 encoding"""
+    return base64.b32encode(text.encode()).decode()
+
+
+def decode_base32(text):
+    """Decode base32 text back to readable format"""
+    try:
+        return base64.b32decode(text).decode()
+    except Exception:
+        return base64.b32decode(text).hex()
+
+
+def encode_base85(text):
+    """Convert plain text to base85 (ascii85) encoding"""
+    return base64.b85encode(text.encode()).decode()
+
+
+def decode_base85(text):
+    """Decode base85 text back to readable format"""
+    try:
+        return base64.b85decode(text).decode()
+    except Exception:
+        return base64.b85decode(text).hex()
+
+
+def encode_url(text):
+    """URL encode text (percent encoding)"""
+    return urllib.parse.quote(text)
+
+
+def decode_url(text):
+    """Decode URL encoded text"""
+    return urllib.parse.unquote(text)
+
+
+# ============================================================================
+# HASH FUNCTIONS
+# ============================================================================
+
+def hash_text(text, algorithm):
+    """Generate hash of text using specified algorithm"""
+    hash_obj = hashlib.new(algorithm)
+    hash_obj.update(text.encode())
+    return hash_obj.hexdigest()
+
+
+def identify_hash(hash_string):
+    """
+    Identify hash type based on length and character patterns.
+    Returns list of possible hash types.
+    """
+    hash_string = hash_string.strip()
+    length = len(hash_string)
+    
+    # Check if it's hexadecimal
+    is_hex = all(c in '0123456789abcdefABCDEF' for c in hash_string)
+    
+    possibilities = []
+    
+    # Length-based identification
+    if is_hex:
+        if length == 32:
+            possibilities.append(('MD5', 'Most common for 32 hex chars'))
+            possibilities.append(('NTLM', 'Windows password hash'))
+        elif length == 40:
+            possibilities.append(('SHA-1', 'Git commits use this'))
+            possibilities.append(('RIPEMD-160', 'Less common'))
+        elif length == 56:
+            possibilities.append(('SHA-224', 'SHA-2 family'))
+        elif length == 64:
+            possibilities.append(('SHA-256', 'Very common, Bitcoin addresses'))
+            possibilities.append(('SHA3-256', 'Newer SHA-3 variant'))
+        elif length == 96:
+            possibilities.append(('SHA-384', 'SHA-2 family'))
+        elif length == 128:
+            possibilities.append(('SHA-512', 'Longest SHA-2'))
+            possibilities.append(('SHA3-512', 'Longest SHA-3'))
+    
+    # Check for specific patterns
+    if hash_string.startswith('$'):
+        parts = hash_string.split('$')
+        if len(parts) >= 2:
+            if parts[1] == '1':
+                possibilities.append(('MD5 Crypt', 'Unix MD5 password'))
+            elif parts[1] == '2a' or parts[1] == '2b' or parts[1] == '2y':
+                possibilities.append(('bcrypt', 'Modern password hash'))
+            elif parts[1] == '5':
+                possibilities.append(('SHA-256 Crypt', 'Unix SHA-256'))
+            elif parts[1] == '6':
+                possibilities.append(('SHA-512 Crypt', 'Unix SHA-512'))
+    
+    # Base64-like patterns
+    if not is_hex and '=' in hash_string[-2:]:
+        if length == 24:
+            possibilities.append(('MD5 (Base64)', 'Base64 encoded MD5'))
+        elif length == 28:
+            possibilities.append(('SHA-1 (Base64)', 'Base64 encoded SHA-1'))
+    
+    if not possibilities:
+        possibilities.append(('Unknown', f'{length} characters, pattern not recognized'))
+    
+    return possibilities
+
+
+def crack_hash(hash_string, wordlist_path, algorithm='md5'):
+    """
+    Attempt to crack a hash using a wordlist.
+    Returns the plaintext if found, None otherwise.
+    """
+    try:
+        with open(wordlist_path, 'r', encoding='utf-8', errors='ignore') as f:
+            for line_num, line in enumerate(f, 1):
+                password = line.strip()
+                if not password:
+                    continue
+                
+                # Generate hash
+                hash_obj = hashlib.new(algorithm)
+                hash_obj.update(password.encode())
+                candidate = hash_obj.hexdigest()
+                
+                # Check match
+                if candidate.lower() == hash_string.lower():
+                    return password, line_num
+                
+                # Progress indicator every 10000 attempts
+                if line_num % 10000 == 0:
+                    print(f"  Tried {line_num:,} passwords...", file=sys.stderr, end='\r')
+        
+        return None, None
+    except FileNotFoundError:
+        raise FileNotFoundError(f"Wordlist not found: {wordlist_path}")
+    except Exception as e:
+        raise Exception(f"Error reading wordlist: {str(e)}")
+
+
+# ============================================================================
+# CRYPTO UTILITIES
+# ============================================================================
+
+def caesar_shift(text, shift):
+    """Apply Caesar cipher with given shift"""
+    result = []
+    for char in text:
+        if char.isalpha():
+            base = ord('A') if char.isupper() else ord('a')
+            shifted = (ord(char) - base + shift) % 26 + base
+            result.append(chr(shifted))
+        else:
+            result.append(char)
+    return ''.join(result)
+
+
+# ============================================================================
+# ANALYSIS FUNCTIONS
+# ============================================================================
+
+def analyze_frequency(text):
+    """Analyze character frequency in text"""
+    counter = Counter(text.lower())
+    return counter.most_common()
+
+
+def reverse_string(text):
+    """Reverse a string"""
+    return text[::-1]
+
+
+# ============================================================================
+# CONVERSION FUNCTIONS
+# ============================================================================
+
+def text_to_binary(text):
+    """Convert text to binary representation"""
+    return ' '.join(format(ord(char), '08b') for char in text)
+
+
+def binary_to_text(binary):
+    """Convert binary to text"""
+    binary = binary.replace(' ', '')
+    chars = [binary[i:i+8] for i in range(0, len(binary), 8)]
+    return ''.join(chr(int(char, 2)) for char in chars)
+
+
+def decimal_to_hex(decimal):
+    """Convert decimal to hexadecimal"""
+    return hex(int(decimal))
+
+
+def hex_to_decimal(hexval):
+    """Convert hexadecimal to decimal"""
+    return str(int(hexval, 16))
+
+
+def decode_jwt(token):
+    """Decode JWT token (without verification)"""
+    parts = token.split('.')
+    if len(parts) != 3:
+        raise ValueError("Invalid JWT format")
+    
+    # Decode header and payload
+    header = json.loads(base64.urlsafe_b64decode(parts[0] + '==').decode())
+    payload = json.loads(base64.urlsafe_b64decode(parts[1] + '==').decode())
+    
+    return {
+        'header': header,
+        'payload': payload,
+        'signature': parts[2]
+    }
+
+
+# ============================================================================
+# FILE MAGIC DETECTION
+# ============================================================================
+
+# Common file signatures (magic bytes)
+FILE_SIGNATURES = {
+    b'\xFF\xD8\xFF': ('JPEG', 'jpg'),
+    b'\x89PNG\r\n\x1a\n': ('PNG', 'png'),
+    b'GIF87a': ('GIF', 'gif'),
+    b'GIF89a': ('GIF', 'gif'),
+    b'PK\x03\x04': ('ZIP Archive', 'zip'),
+    b'PK\x05\x06': ('ZIP Archive (empty)', 'zip'),
+    b'Rar!\x1a\x07': ('RAR Archive', 'rar'),
+    b'\x7fELF': ('ELF Executable', 'elf'),
+    b'MZ': ('PE Executable', 'exe'),
+    b'\xCA\xFE\xBA\xBE': ('Java Class', 'class'),
+    b'%PDF': ('PDF Document', 'pdf'),
+    b'\x1f\x8b': ('GZIP Archive', 'gz'),
+    b'BM': ('BMP Image', 'bmp'),
+    b'\x00\x00\x01\x00': ('ICO Image', 'ico'),
+    b'RIFF': ('RIFF Container (WAV/AVI)', 'riff'),
+    b'\x49\x49\x2A\x00': ('TIFF Image (little endian)', 'tiff'),
+    b'\x4D\x4D\x00\x2A': ('TIFF Image (big endian)', 'tiff'),
+    b'ftyp': ('MP4 Video', 'mp4'),
+    b'\x50\x4B\x03\x04': ('DOCX/XLSX/PPTX', 'office'),
+}
+
+
+def detect_file_type(file_path):
+    """Detect file type by analyzing magic bytes"""
+    try:
+        with open(file_path, 'rb') as f:
+            header = f.read(16)
+        
+        # Check against known signatures
+        for signature, (file_type, extension) in FILE_SIGNATURES.items():
+            if header.startswith(signature):
+                return file_type, extension
+            # Special case for MP4 (ftyp at offset 4)
+            if len(header) > 8 and header[4:8] == b'ftyp':
+                return 'MP4 Video', 'mp4'
+        
+        # Check if it's ASCII text
+        try:
+            with open(file_path, 'r', encoding='utf-8') as f:
+                f.read(512)
+            return 'Text File', 'txt'
+        except:
+            pass
+        
+        return 'Unknown', 'bin'
+    except Exception as e:
+        raise Exception(f"Error reading file: {str(e)}")
+
+
+# ============================================================================
+# XOR KEY FINDER
+# ============================================================================
+
+def find_xor_key(data, key_length=1, search_text=None, max_key_length=None):
+    """
+    Brute force XOR key finder.
+    For single-byte XOR, tries all 256 possible keys.
+    For multi-byte, uses frequency analysis to find key length, then brute forces.
+    Returns candidates sorted by English text probability.
+    """
+    candidates = []
+    
+    if key_length == 1:
+        # Single-byte XOR brute force
+        for key in range(256):
+            decrypted = bytes([b ^ key for b in data])
+            try:
+                text = decrypted.decode('ascii', errors='ignore')
+                # Score based on common English characters
+                score = sum(1 for c in text.lower() if c in 'etaoinshrdlu ')
+                score += sum(2 for c in text if c.isalnum() or c in ' .,!?')
+                score -= sum(1 for c in text if ord(c) < 32 and c not in '\n\r\t')
+                
+                if search_text and search_text.lower() in text.lower():
+                    score += 1000  # Boost if search text found
+                
+                candidates.append({
+                    'key': f'0x{key:02x}',
+                    'key_char': chr(key) if 32 <= key < 127 else f'\\x{key:02x}',
+                    'text': text[:100],
+                    'score': score,
+                    'key_bytes': bytes([key])
+                })
+            except:
+                pass
+    
+    else:
+        # Multi-byte XOR
+        # Try different key lengths
+        key_lengths_to_try = [key_length] if not max_key_length else range(key_length, max_key_length + 1)
+        
+        for klen in key_lengths_to_try:
+            # Try to find the key by analyzing each position independently
+            key_bytes = []
+            
+            for pos in range(klen):
+                # Extract bytes at this position
+                position_bytes = data[pos::klen]
+                
+                # Find best single-byte key for this position
+                best_score = -1
+                best_key = 0
+                
+                for test_key in range(256):
+                    decrypted = bytes([b ^ test_key for b in position_bytes])
+                    try:
+                        text = decrypted.decode('ascii', errors='ignore')
+                        score = sum(1 for c in text.lower() if c in 'etaoinshrdlu ')
+                        score += sum(2 for c in text if c.isalnum() or c in ' .,!?')
+                        if score > best_score:
+                            best_score = score
+                            best_key = test_key
+                    except:
+                        pass
+                
+                key_bytes.append(best_key)
+            
+            # Decrypt with found key
+            key = bytes(key_bytes)
+            decrypted = bytes([data[i] ^ key[i % len(key)] for i in range(len(data))])
+            
+            try:
+                text = decrypted.decode('ascii', errors='ignore')
+                score = sum(1 for c in text.lower() if c in 'etaoinshrdlu ')
+                score += sum(2 for c in text if c.isalnum() or c in ' .,!?')
+                score -= sum(1 for c in text if ord(c) < 32 and c not in '\n\r\t')
+                
+                if search_text and search_text.lower() in text.lower():
+                    score += 1000
+                
+                key_hex = '0x' + key.hex()
+                key_repr = ''.join(chr(b) if 32 <= b < 127 else f'\\x{b:02x}' for b in key)
+                
+                candidates.append({
+                    'key': key_hex,
+                    'key_char': key_repr,
+                    'text': text[:100],
+                    'score': score,
+                    'key_bytes': key
+                })
+            except:
+                pass
+    
+    # Sort by score (highest first)
+    candidates.sort(key=lambda x: x['score'], reverse=True)
+    return candidates[:10]  # Return top 10
+
+
+# ============================================================================
+# STEGANOGRAPHY
+# ============================================================================
+
+def extract_lsb(image_path, num_bits=1):
+    """
+    Extract data hidden in LSB (Least Significant Bits) of PNG image.
+    Only works with PNG files.
+    """
+    try:
+        with open(image_path, 'rb') as f:
+            data = f.read()
+        
+        # Very basic PNG check
+        if not data.startswith(b'\x89PNG'):
+            raise ValueError("Not a PNG file")
+        
+        # Extract LSBs from image data (simplified approach)
+        # This is a basic implementation - real LSB tools are more sophisticated
+        bits = []
+        for byte in data[100:]:  # Skip PNG header
+            bits.append(byte & 1)  # Get LSB
+        
+        # Convert bits to bytes
+        result = []
+        for i in range(0, len(bits) - 8, 8):
+            byte_bits = bits[i:i+8]
+            byte_val = sum(bit << (7-idx) for idx, bit in enumerate(byte_bits))
+            if 32 <= byte_val < 127 or byte_val in (10, 13):
+                result.append(chr(byte_val))
+            elif byte_val == 0:
+                break
+        
+        return ''.join(result)
+    except Exception as e:
+        raise Exception(f"LSB extraction failed: {str(e)}")
+
+
+def extract_metadata(file_path):
+    """
+    Extract basic metadata from files.
+    For images, shows dimensions and basic info.
+    """
+    metadata = {
+        'file_name': Path(file_path).name,
+        'file_size': Path(file_path).stat().st_size,
+        'file_type': 'Unknown'
+    }
+    
+    try:
+        file_type, ext = detect_file_type(file_path)
+        metadata['file_type'] = file_type
+        
+        # PNG specific metadata
+        if ext == 'png':
+            with open(file_path, 'rb') as f:
+                f.seek(16)  # Skip PNG signature
+                width = struct.unpack('>I', f.read(4))[0]
+                height = struct.unpack('>I', f.read(4))[0]
+                metadata['width'] = width
+                metadata['height'] = height
+        
+        # JPEG specific metadata (basic)
+        elif ext == 'jpg':
+            with open(file_path, 'rb') as f:
+                data = f.read(1000)
+                # Look for EXIF marker
+                if b'Exif' in data:
+                    metadata['has_exif'] = True
+    except:
+        pass
+    
+    return metadata
+
+
+def handle_encode(args):
+    """
+    Handle the encode subcommand.
+    Takes text from arguments or stdin and encodes it.
+    """
+    # Get input from command line or stdin
+    if args.text:
+        text = ' '.join(args.text)
+    else:
+        # No text provided, so we're reading from stdin
+        text = sys.stdin.read().strip()
+    
+    if not text:
+        print("❌ Oops! No input provided.", file=sys.stderr)
+        print("💡 Tip: Provide text as an argument or pipe it via stdin", file=sys.stderr)
+        print("   Example: ctftool encode base64 hello", file=sys.stderr)
+        print("   Or: echo 'hello' | ctftool encode base64", file=sys.stderr)
+        sys.exit(1)
+    
+    # Map encoding types to their functions
+    encoders = {
+        'base64': encode_base64,
+        'base32': encode_base32,
+        'base85': encode_base85,
+        'hex': encode_hex,
+        'rot13': encode_rot13,
+        'url': encode_url
+    }
+    
+    if args.type not in encoders:
+        print(f"❌ Unknown encoding type: '{args.type}'", file=sys.stderr)
+        print(f"✅ Available types: {', '.join(encoders.keys())}", file=sys.stderr)
+        sys.exit(1)
+    
+    # Perform the encoding
+    result = encoders[args.type](text)
+    print(result)
+
+
+def handle_decode(args):
+    """
+    Handle the decode subcommand.
+    Takes encoded text and converts it back to readable format.
+    """
+    # Get input from command line or stdin
+    if args.text:
+        text = ' '.join(args.text)
+    else:
+        text = sys.stdin.read().strip()
+    
+    if not text:
+        print("❌ Oops! No input provided.", file=sys.stderr)
+        print("💡 Tip: Provide encoded text as an argument or pipe it via stdin", file=sys.stderr)
+        print("   Example: ctftool decode hex 68656c6c6f", file=sys.stderr)
+        print("   Or: echo 'aGVsbG8=' | ctftool decode base64", file=sys.stderr)
+        sys.exit(1)
+    
+    # Map decoding types to their functions
+    decoders = {
+        'base64': decode_base64,
+        'base32': decode_base32,
+        'base85': decode_base85,
+        'hex': decode_hex,
+        'rot13': decode_rot13,
+        'url': decode_url
+    }
+    
+    if args.type not in decoders:
+        print(f"❌ Unknown decoding type: '{args.type}'", file=sys.stderr)
+        print(f"✅ Available types: {', '.join(decoders.keys())}", file=sys.stderr)
+        sys.exit(1)
+    
+    try:
+        result = decoders[args.type](text)
+        print(result)
+    except Exception as e:
+        print(f"❌ Decoding failed: {str(e)}", file=sys.stderr)
+        print(f"💡 Make sure your input is valid {args.type} encoded data", file=sys.stderr)
+        sys.exit(1)
+
+
+def handle_xor(args):
+    """
+    Handle the XOR subcommand.
+    XORs data with a repeating key - useful for encrypting/decrypting CTF challenges.
+    """
+    # Parse the key (can be a string or hex like 0xdeadbeef)
+    key = args.key
+    if key.startswith('0x'):
+        # Hex key provided
+        try:
+            key_bytes = bytes.fromhex(key[2:])
+            print(f"🔑 Using hex key: {key} ({len(key_bytes)} bytes)", file=sys.stderr)
+        except ValueError:
+            print("❌ Invalid hex key format!", file=sys.stderr)
+            print("💡 Hex keys should look like: 0x41424344 or 0xdeadbeef", file=sys.stderr)
+            sys.exit(1)
+    else:
+        # String key
+        key_bytes = key.encode()
+        print(f"🔑 Using string key: '{key}' ({len(key_bytes)} bytes)", file=sys.stderr)
+    
+    # Get the data to XOR (from file or stdin)
+    if args.file:
+        try:
+            with open(args.file, 'rb') as f:
+                data = f.read()
+            print(f"📂 Read {len(data)} bytes from '{args.file}'", file=sys.stderr)
+        except FileNotFoundError:
+            print(f"❌ File not found: '{args.file}'", file=sys.stderr)
+            print("💡 Check the file path and try again", file=sys.stderr)
+            sys.exit(1)
+        except Exception as e:
+            print(f"❌ Error reading file: {str(e)}", file=sys.stderr)
+            sys.exit(1)
+    else:
+        # Reading from stdin
+        print("📥 Reading from stdin... (Ctrl+D or Ctrl+Z to finish)", file=sys.stderr)
+        data = sys.stdin.buffer.read()
+    
+    if not data:
+        print("❌ No input data provided!", file=sys.stderr)
+        print("💡 Provide a file with --file or pipe data via stdin", file=sys.stderr)
+        sys.exit(1)
+    
+    # Perform the XOR operation (key repeats cyclically)
+    result = bytearray()
+    for i, byte in enumerate(data):
+        result.append(byte ^ key_bytes[i % len(key_bytes)])
+    
+    print(f"⚙️  XORed {len(data)} bytes", file=sys.stderr)
+    
+    # Output the result
+    if args.output:
+        try:
+            with open(args.output, 'wb') as f:
+                f.write(result)
+            print(f"✅ Output written to '{args.output}'", file=sys.stderr)
+        except Exception as e:
+            print(f"❌ Error writing output: {str(e)}", file=sys.stderr)
+            sys.exit(1)
+    else:
+        # Output as hex to stdout
+        print(result.hex())
+
+
+def handle_strings(args):
+    """
+    Handle the strings extraction subcommand.
+    Searches through binary files to find readable ASCII strings - great for finding
+    hidden flags, passwords, or other interesting data in binaries and images.
+    """
+    min_length = args.min
+    
+    # Read the binary file
+    try:
+        with open(args.file, 'rb') as f:
+            data = f.read()
+        print(f"🔍 Searching for strings in '{args.file}' ({len(data)} bytes)", file=sys.stderr)
+        print(f"📏 Minimum string length: {min_length}", file=sys.stderr)
+        print("---", file=sys.stderr)
+    except FileNotFoundError:
+        print(f"❌ File not found: '{args.file}'", file=sys.stderr)
+        print("💡 Double-check the file path", file=sys.stderr)
+        sys.exit(1)
+    except Exception as e:
+        print(f"❌ Error reading file: {str(e)}", file=sys.stderr)
+        sys.exit(1)
+    
+    # Define what counts as a printable character
+    # (excluding some whitespace to avoid messy output)
+    printable = set(string.printable.encode())
+    
+    # Extract strings by scanning through the binary data
+    current_string = bytearray()
+    strings_found = 0
+    
+    for byte in data:
+        if byte in printable and byte not in b'\r\n\t\x0b\x0c':
+            # This byte is part of a readable string
+            current_string.append(byte)
+        else:
+            # End of string - print it if it's long enough
+            if len(current_string) >= min_length:
+                try:
+                    print(current_string.decode('ascii'))
+                    strings_found += 1
+                except:
+                    pass
+            current_string = bytearray()
+    
+    # Don't forget the last string if the file ends with readable text
+    if len(current_string) >= min_length:
+        try:
+            print(current_string.decode('ascii'))
+            strings_found += 1
+        except:
+            pass
+    
+    # Give some feedback about what we found
+    if strings_found == 0:
+        print(f"ℹ️  No strings found with minimum length {min_length}", file=sys.stderr)
+        print(f"💡 Try lowering --min to find shorter strings", file=sys.stderr)
+    else:
+        print(f"✅ Found {strings_found} string(s)", file=sys.stderr)
+
+
+def handle_hash(args):
+    """
+    Handle the hash subcommand.
+    Generate cryptographic hashes of text.
+    """
+    # Get input
+    if args.text:
+        text = ' '.join(args.text)
+    else:
+        text = sys.stdin.read().strip()
+    
+    if not text:
+        print("❌ No input provided!", file=sys.stderr)
+        print("💡 Provide text to hash", file=sys.stderr)
+        sys.exit(1)
+    
+    # Generate hash
+    result = hash_text(text, args.algorithm)
+    print(f"{args.algorithm.upper()}: {result}")
+
+
+def handle_caesar(args):
+    """
+    Handle the caesar subcommand.
+    Apply Caesar cipher or brute force all shifts.
+    """
+    # Get input
+    if args.text:
+        text = ' '.join(args.text)
+    else:
+        text = sys.stdin.read().strip()
+    
+    if not text:
+        print("❌ No input provided!", file=sys.stderr)
+        sys.exit(1)
+    
+    if args.brute:
+        # Try all 26 shifts
+        print("🔍 Trying all Caesar cipher shifts:", file=sys.stderr)
+        print("---", file=sys.stderr)
+        for shift in range(26):
+            result = caesar_shift(text, shift)
+            print(f"Shift {shift:2d}: {result}")
+    else:
+        # Apply specific shift
+        if args.shift is None:
+            print("❌ Provide --shift or use --brute", file=sys.stderr)
+            sys.exit(1)
+        result = caesar_shift(text, args.shift)
+        print(result)
+
+
+def handle_convert(args):
+    """
+    Handle the convert subcommand.
+    Convert between binary, decimal, and hex.
+    """
+    # Get input
+    if args.value:
+        value = ' '.join(args.value)
+    else:
+        value = sys.stdin.read().strip()
+    
+    if not value:
+        print("❌ No input provided!", file=sys.stderr)
+        sys.exit(1)
+    
+    try:
+        if args.from_type == 'text' and args.to_type == 'binary':
+            print(text_to_binary(value))
+        elif args.from_type == 'binary' and args.to_type == 'text':
+            print(binary_to_text(value))
+        elif args.from_type == 'decimal' and args.to_type == 'hex':
+            print(decimal_to_hex(value))
+        elif args.from_type == 'hex' and args.to_type == 'decimal':
+            print(hex_to_decimal(value))
+        else:
+            print(f"❌ Conversion from {args.from_type} to {args.to_type} not supported", file=sys.stderr)
+            sys.exit(1)
+    except Exception as e:
+        print(f"❌ Conversion failed: {str(e)}", file=sys.stderr)
+        sys.exit(1)
+
+
+def handle_analyze(args):
+    """
+    Handle the analyze subcommand.
+    Perform text analysis like frequency counting.
+    """
+    # Get input
+    if args.text:
+        text = ' '.join(args.text)
+    else:
+        text = sys.stdin.read().strip()
+    
+    if not text:
+        print("❌ No input provided!", file=sys.stderr)
+        sys.exit(1)
+    
+    if args.type == 'frequency':
+        print("📊 Character frequency analysis:", file=sys.stderr)
+        print("---", file=sys.stderr)
+        freq = analyze_frequency(text)
+        for char, count in freq[:20]:  # Top 20
+            if char.isprintable() and char != ' ':
+                percentage = (count / len(text)) * 100
+                print(f"'{char}': {count:4d} ({percentage:5.2f}%)")
+    elif args.type == 'reverse':
+        print(reverse_string(text))
+
+
+def handle_jwt(args):
+    """
+    Handle the jwt subcommand.
+    Decode JWT tokens without verification.
+    """
+    # Get token
+    if args.token:
+        token = args.token
+    else:
+        token = sys.stdin.read().strip()
+    
+    if not token:
+        print("❌ No JWT token provided!", file=sys.stderr)
+        sys.exit(1)
+    
+    try:
+        decoded = decode_jwt(token)
+        print("🔓 JWT Decoded:", file=sys.stderr)
+        print("---", file=sys.stderr)
+        print("\n📋 Header:")
+        print(json.dumps(decoded['header'], indent=2))
+        print("\n📦 Payload:")
+        print(json.dumps(decoded['payload'], indent=2))
+        print(f"\n🔏 Signature: {decoded['signature']}")
+    except Exception as e:
+        print(f"❌ Failed to decode JWT: {str(e)}", file=sys.stderr)
+        sys.exit(1)
+
+
+def handle_magic(args):
+    """
+    Handle the magic subcommand.
+    Detect file type by analyzing magic bytes.
+    """
+    try:
+        file_type, extension = detect_file_type(args.file)
+        print(f"📁 File: {args.file}", file=sys.stderr)
+        print("---", file=sys.stderr)
+        print(f"🔍 Detected Type: {file_type}")
+        print(f"📝 Extension: .{extension}")
+        
+        # Check for mismatches
+        actual_ext = Path(args.file).suffix.lstrip('.')
+        if actual_ext and actual_ext != extension:
+            print(f"⚠️  Warning: File extension '.{actual_ext}' doesn't match detected type!", file=sys.stderr)
+    except Exception as e:
+        print(f"❌ Error: {str(e)}", file=sys.stderr)
+        sys.exit(1)
+
+
+def handle_xorfind(args):
+    """
+    Handle the xorfind subcommand.
+    Brute force XOR key finder.
+    """
+    # Get input data
+    if args.file:
+        try:
+            with open(args.file, 'rb') as f:
+                data = f.read()
+        except Exception as e:
+            print(f"❌ Error reading file: {str(e)}", file=sys.stderr)
+            sys.exit(1)
+    else:
+        data = sys.stdin.buffer.read()
+    
+    if not data:
+        print("❌ No input data provided!", file=sys.stderr)
+        sys.exit(1)
+    
+    key_length = args.key_length
+    max_length = args.max_key_length if hasattr(args, 'max_key_length') else None
+    
+    if max_length:
+        print(f"🔍 Brute forcing XOR keys (lengths {key_length}-{max_length}) for {len(data)} bytes...", file=sys.stderr)
+    else:
+        print(f"🔍 Brute forcing {key_length}-byte XOR key for {len(data)} bytes...", file=sys.stderr)
+    print("---", file=sys.stderr)
+    
+    candidates = find_xor_key(data, key_length=key_length, search_text=args.search, max_key_length=max_length)
+    
+    if not candidates:
+        print("❌ No valid candidates found", file=sys.stderr)
+        sys.exit(1)
+    
+    print(f"\n🎯 Top {len(candidates)} candidates:\n")
+    for i, cand in enumerate(candidates, 1):
+        print(f"#{i} Key: {cand['key']} ('{cand['key_char']}')")
+        print(f"   Score: {cand['score']}")
+        print(f"   Preview: {cand['text'][:80]}...")
+        print()
+    
+    # Offer to save best result
+    if args.output and candidates:
+        best = candidates[0]
+        decrypted = bytes([data[i] ^ best['key_bytes'][i % len(best['key_bytes'])] for i in range(len(data))])
+        try:
+            with open(args.output, 'wb') as f:
+                f.write(decrypted)
+            print(f"✅ Best result saved to '{args.output}'", file=sys.stderr)
+        except Exception as e:
+            print(f"❌ Error saving: {str(e)}", file=sys.stderr)
+
+
+def handle_hashid(args):
+    """
+    Handle the hashid subcommand.
+    Identify hash type by pattern analysis.
+    """
+    # Get hash
+    if args.hash:
+        hash_string = args.hash
+    else:
+        hash_string = sys.stdin.read().strip()
+    
+    if not hash_string:
+        print("❌ No hash provided!", file=sys.stderr)
+        sys.exit(1)
+    
+    print(f"🔍 Analyzing hash: {hash_string[:50]}{'...' if len(hash_string) > 50 else ''}", file=sys.stderr)
+    print(f"📏 Length: {len(hash_string)} characters", file=sys.stderr)
+    print("---", file=sys.stderr)
+    
+    possibilities = identify_hash(hash_string)
+    
+    print("\n🎯 Possible hash types:\n")
+    for i, (hash_type, description) in enumerate(possibilities, 1):
+        print(f"{i}. {hash_type}")
+        print(f"   {description}")
+        print()
+
+
+def handle_crack(args):
+    """
+    Handle the crack subcommand.
+    Crack hashes using wordlist.
+    """
+    print(f"🔓 Starting hash crack...", file=sys.stderr)
+    print(f"📊 Hash: {args.hash[:40]}{'...' if len(args.hash) > 40 else ''}", file=sys.stderr)
+    print(f"📚 Wordlist: {args.wordlist}", file=sys.stderr)
+    print(f"🔐 Algorithm: {args.type.upper()}", file=sys.stderr)
+    print("---", file=sys.stderr)
+    print(f"⏳ Cracking in progress...\n", file=sys.stderr)
+    
+    try:
+        result, line_num = crack_hash(args.hash, args.wordlist, args.type)
+        
+        if result:
+            print(f"\n✅ CRACKED!", file=sys.stderr)
+            print(f"🎉 Password found: {result}")
+            print(f"📍 Found at line {line_num:,} of wordlist", file=sys.stderr)
+        else:
+            print(f"\n❌ Password not found in wordlist", file=sys.stderr)
+            print(f"💡 Try a different wordlist or algorithm", file=sys.stderr)
+    
+    except Exception as e:
+        print(f"\n❌ Error: {str(e)}", file=sys.stderr)
+        sys.exit(1)
+
+
+def handle_stego(args):
+    """
+    Handle the stego subcommand.
+    Extract hidden data from images.
+    """
+    if args.type == 'lsb':
+        try:
+            print(f"🔍 Extracting LSB data from {args.file}...", file=sys.stderr)
+            print("---", file=sys.stderr)
+            result = extract_lsb(args.file)
+            if result:
+                print("✅ Extracted data:", file=sys.stderr)
+                print(result)
+            else:
+                print("ℹ️  No readable data found in LSB", file=sys.stderr)
+        except Exception as e:
+            print(f"❌ Error: {str(e)}", file=sys.stderr)
+            sys.exit(1)
+    
+    elif args.type == 'meta':
+        try:
+            print(f"📋 Extracting metadata from {args.file}...", file=sys.stderr)
+            print("---", file=sys.stderr)
+            metadata = extract_metadata(args.file)
+            for key, value in metadata.items():
+                print(f"{key}: {value}")
+        except Exception as e:
+            print(f"❌ Error: {str(e)}", file=sys.stderr)
+            sys.exit(1)
+
+
+def main():
+    """
+    Main entry point for the CTF Helper Tool.
+    Sets up argument parsing and routes commands to their handlers.
+    """
+    banner = r"""
+   __  ___  __            __
+  ____/ /_/ _/ / /____  ___  / /
+ / __/ __/ _/ / __/ _ \/ _ \/ / 
+ \__/\__/_/   \__/\___/\___/_/  
+                               
+Professional CTF Challenge Toolkit
+Author: Ashmith Maddala | Georgia Tech
+"""
+    
+    parser = argparse.ArgumentParser(
+        prog='ctftool',
+        description=banner + '\n🚩 Your Swiss Army knife for CTF challenges',
+        epilog='Happy hacking! 🔓 | https://github.com/ashmithhmaddala/ctftool',
+        formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    
+    subparsers = parser.add_subparsers(dest='command', help='Available commands')
+    
+    # ---- ENCODE SUBCOMMAND ----
+    encode_parser = subparsers.add_parser(
+        'encode',
+        help='Encode text in various formats',
+        description='Encode plain text to base64, base32, base85, hex, rot13, or URL'
+    )
+    encode_parser.add_argument(
+        'type',
+        choices=['base64', 'base32', 'base85', 'hex', 'rot13', 'url'],
+        help='Type of encoding to apply'
+    )
+    encode_parser.add_argument(
+        'text',
+        nargs='*',
+        help='Text to encode (leave empty to read from stdin)'
+    )
+    
+    # ---- DECODE SUBCOMMAND ----
+    decode_parser = subparsers.add_parser(
+        'decode',
+        help='Decode encoded text',
+        description='Decode base64, base32, base85, hex, rot13, or URL encoded text'
+    )
+    decode_parser.add_argument(
+        'type',
+        choices=['base64', 'base32', 'base85', 'hex', 'rot13', 'url'],
+        help='Type of decoding to apply'
+    )
+    decode_parser.add_argument(
+        'text',
+        nargs='*',
+        help='Text to decode (leave empty to read from stdin)'
+    )
+    
+    # ---- XOR SUBCOMMAND ----
+    xor_parser = subparsers.add_parser(
+        'xor',
+        help='XOR encrypt/decrypt data',
+        description='Apply XOR cipher with a key. Great for reversing simple encryption!'
+    )
+    xor_parser.add_argument(
+        '--key',
+        required=True,
+        help='XOR key as string or hex (prefix with 0x for hex)'
+    )
+    xor_parser.add_argument(
+        '--file',
+        help='Input file to XOR (leave empty to read from stdin)'
+    )
+    xor_parser.add_argument(
+        '--output',
+        help='Output file path (default: prints hex to stdout)'
+    )
+    
+    # ---- STRINGS SUBCOMMAND ----
+    strings_parser = subparsers.add_parser(
+        'strings',
+        help='Extract readable strings from binary files',
+        description='Find ASCII strings hidden in binaries, images, or other files'
+    )
+    strings_parser.add_argument(
+        'file',
+        help='Binary file to extract strings from'
+    )
+    strings_parser.add_argument(
+        '--min',
+        type=int,
+        default=4,
+        help='Minimum string length to extract (default: 4)'
+    )
+    
+    # ---- HASH SUBCOMMAND ----
+    hash_parser = subparsers.add_parser(
+        'hash',
+        help='Generate cryptographic hashes',
+        description='Calculate MD5, SHA1, SHA256, and other hashes'
+    )
+    hash_parser.add_argument(
+        'algorithm',
+        choices=['md5', 'sha1', 'sha256', 'sha512'],
+        help='Hash algorithm to use'
+    )
+    hash_parser.add_argument(
+        'text',
+        nargs='*',
+        help='Text to hash (leave empty to read from stdin)'
+    )
+    
+    # ---- CAESAR SUBCOMMAND ----
+    caesar_parser = subparsers.add_parser(
+        'caesar',
+        help='Caesar cipher encode/decode',
+        description='Apply Caesar cipher or brute force all 26 shifts'
+    )
+    caesar_parser.add_argument(
+        'text',
+        nargs='*',
+        help='Text to process (leave empty to read from stdin)'
+    )
+    caesar_parser.add_argument(
+        '--shift',
+        type=int,
+        help='Shift amount (0-25)'
+    )
+    caesar_parser.add_argument(
+        '--brute',
+        action='store_true',
+        help='Try all 26 possible shifts'
+    )
+    
+    # ---- CONVERT SUBCOMMAND ----
+    convert_parser = subparsers.add_parser(
+        'convert',
+        help='Convert between number formats',
+        description='Convert between binary, decimal, hex, and text'
+    )
+    convert_parser.add_argument(
+        'from_type',
+        choices=['text', 'binary', 'decimal', 'hex'],
+        help='Source format'
+    )
+    convert_parser.add_argument(
+        'to_type',
+        choices=['text', 'binary', 'decimal', 'hex'],
+        help='Target format'
+    )
+    convert_parser.add_argument(
+        'value',
+        nargs='*',
+        help='Value to convert (leave empty to read from stdin)'
+    )
+    
+    # ---- ANALYZE SUBCOMMAND ----
+    analyze_parser = subparsers.add_parser(
+        'analyze',
+        help='Analyze text patterns',
+        description='Perform frequency analysis or reverse strings'
+    )
+    analyze_parser.add_argument(
+        'type',
+        choices=['frequency', 'reverse'],
+        help='Type of analysis'
+    )
+    analyze_parser.add_argument(
+        'text',
+        nargs='*',
+        help='Text to analyze (leave empty to read from stdin)'
+    )
+    
+    # ---- JWT SUBCOMMAND ----
+    jwt_parser = subparsers.add_parser(
+        'jwt',
+        help='Decode JWT tokens',
+        description='Decode JWT tokens without verification (for analysis only)'
+    )
+    jwt_parser.add_argument(
+        'token',
+        nargs='?',
+        help='JWT token to decode (leave empty to read from stdin)'
+    )
+    
+    # ---- MAGIC SUBCOMMAND ----
+    magic_parser = subparsers.add_parser(
+        'magic',
+        help='Detect file type by magic bytes',
+        description='Identify real file type regardless of extension'
+    )
+    magic_parser.add_argument(
+        'file',
+        help='File to analyze'
+    )
+    
+    # ---- XORFIND SUBCOMMAND ----
+    xorfind_parser = subparsers.add_parser(
+        'xorfind',
+        help='Brute force XOR key finder',
+        description='Find XOR key by trying all possibilities and scoring results'
+    )
+    xorfind_parser.add_argument(
+        '--file',
+        help='File to analyze (or use stdin)'
+    )
+    xorfind_parser.add_argument(
+        '--key-length',
+        type=int,
+        default=1,
+        help='XOR key length to try (default: 1 byte)'
+    )
+    xorfind_parser.add_argument(
+        '--max-key-length',
+        type=int,
+        help='Maximum key length to try (for range search)'
+    )
+    xorfind_parser.add_argument(
+        '--search',
+        help='Text to search for in decrypted output (boosts score)'
+    )
+    xorfind_parser.add_argument(
+        '--output',
+        help='Save best decrypted result to file'
+    )
+    
+    # ---- STEGO SUBCOMMAND ----
+    stego_parser = subparsers.add_parser(
+        'stego',
+        help='Steganography tools',
+        description='Extract hidden data from images'
+    )
+    stego_parser.add_argument(
+        'type',
+        choices=['lsb', 'meta'],
+        help='Type of extraction: lsb (Least Significant Bit) or meta (metadata)'
+    )
+    stego_parser.add_argument(
+        'file',
+        help='Image file to analyze'
+    )
+    
+    # ---- HASHID SUBCOMMAND ----
+    hashid_parser = subparsers.add_parser(
+        'hashid',
+        help='Identify hash type',
+        description='Detect hash algorithm by analyzing length and patterns'
+    )
+    hashid_parser.add_argument(
+        'hash',
+        nargs='?',
+        help='Hash string to identify (or use stdin)'
+    )
+    
+    # ---- CRACK SUBCOMMAND ----
+    crack_parser = subparsers.add_parser(
+        'crack',
+        help='Crack hashes with wordlist',
+        description='Dictionary attack on hashes'
+    )
+    crack_parser.add_argument(
+        '--hash',
+        required=True,
+        help='Hash to crack'
+    )
+    crack_parser.add_argument(
+        '--wordlist',
+        required=True,
+        help='Path to wordlist file'
+    )
+    crack_parser.add_argument(
+        '--type',
+        default='md5',
+        choices=['md5', 'sha1', 'sha256', 'sha512'],
+        help='Hash algorithm (default: md5)'
+    )
+    
+    # Parse the command-line arguments
+    args = parser.parse_args()
+    
+    # Show help if no command was provided
+    if not args.command:
+        parser.print_help()
+        print("\n💡 Quick start: ctftool encode base64 'hello world'")
+        sys.exit(1)
+    
+    # Route to the appropriate command handler
+    handlers = {
+        'encode': handle_encode,
+        'decode': handle_decode,
+        'xor': handle_xor,
+        'strings': handle_strings,
+        'hash': handle_hash,
+        'caesar': handle_caesar,
+        'convert': handle_convert,
+        'analyze': handle_analyze,
+        'jwt': handle_jwt,
+        'magic': handle_magic,
+        'xorfind': handle_xorfind,
+        'stego': handle_stego,
+        'hashid': handle_hashid,
+        'crack': handle_crack
+    }
+    
+    handlers[args.command](args)
+
+
+if __name__ == '__main__':
+    main()
